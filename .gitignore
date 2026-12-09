@@ -1,0 +1,5 @@
+# Rust build output (every project)
+**/target/
+
+# macOS
+.DS_Store
