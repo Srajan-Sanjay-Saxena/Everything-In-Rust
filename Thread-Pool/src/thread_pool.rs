@@ -1,4 +1,7 @@
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{
+    mpsc::{self, Receiver, SyncSender, TrySendError},
+    Arc, Mutex,
+};
 
 use crate::worker::{Job, Worker};
 
@@ -6,6 +9,7 @@ use crate::worker::{Job, Worker};
 pub enum SubmitError {
     QueueFull,
     PoolDisconnected,
+    NotStarted,
 }
 
 pub struct PoolConfig {
@@ -14,51 +18,70 @@ pub struct PoolConfig {
 }
 
 pub struct ThreadPool {
-    number_of_threads: usize,
+    config: PoolConfig,
     workers: Vec<Worker>,
+    // None until spawn_threads() creates the queue.
     sender: Option<SyncSender<Job>>,
 }
 
 impl ThreadPool {
-    // Only prepares the pool. No threads are running yet.
+    // Only prepares the pool. No queue and no threads exist yet.
     pub fn new(config: PoolConfig) -> Self {
         assert!(config.number_of_threads > 0);
         assert!(config.queue_cap > 0);
 
-        // Create bounded queue.
-        let (sender, _receiver) = mpsc::sync_channel::<Job>(config.queue_cap);
-
         Self {
-            number_of_threads: config.number_of_threads,
             workers: Vec::with_capacity(config.number_of_threads),
-            sender: Some(sender),
+            config,
+            sender: None,
         }
     }
 
-    // Starts the workers. Body to be decided.
+    // Creates the bounded queue and starts the workers.
+    // The receiver is never stored in the pool. The workers own it.
     pub fn spawn_threads(&mut self) {
         // Calling it twice must not create extra workers.
         if !self.workers.is_empty() {
             return;
         }
 
-        todo!("spawn {} workers", self.number_of_threads);
+        let (sender, receiver) = mpsc::sync_channel::<Job>(self.config.queue_cap);
+
+        // std::sync::mpsc has one Receiver.
+        // Arc + Mutex allows multiple workers to share it.
+        let receiver = Arc::new(Mutex::new(receiver));
+
+        for id in 0..self.config.number_of_threads {
+            self.workers.push(Worker::new(id, Arc::clone(&receiver)));
+        }
+
+        self.sender = Some(sender);
     }
 
     // Submit a job without blocking if the queue is full.
-    pub fn execute<F>(&self, job: F) -> Result<(), SubmitError>
+    // The returned Receiver yields the job's result once a worker finishes it.
+    pub fn execute<F, T>(&self, executor: F) -> Result<Receiver<T>, SubmitError>
     where
-        F: FnOnce() + Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
     {
-        let job: Job = Box::new(job);
+        let (result_tx, result_rx) = mpsc::channel::<T>();
+
+        // The worker only sees a plain FnOnce(). The result channel
+        // is captured inside this closure.
+        let job: Job = Box::new(move || {
+            let result = executor();
+            // The caller may have dropped the receiver. That is fine.
+            let _ = result_tx.send(result);
+        });
 
         let sender = self
             .sender
             .as_ref()
-            .ok_or(SubmitError::PoolDisconnected)?;
+            .ok_or(SubmitError::NotStarted)?;
 
         match sender.try_send(job) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(result_rx),
             Err(TrySendError::Full(_)) => Err(SubmitError::QueueFull),
             Err(TrySendError::Disconnected(_)) => Err(SubmitError::PoolDisconnected),
         }

@@ -11,6 +11,8 @@ fn main() {
     });
     pool.spawn_threads();
 
+    let mut handles = Vec::new();
+
     for i in 0..8 {
         let result = pool.execute(move || {
             println!(
@@ -20,11 +22,14 @@ fn main() {
 
             thread::sleep(Duration::from_secs(2));
 
-            println!("Task {i} finished");
+            i * 10
         });
 
         match result {
-            Ok(()) => println!("Task {i} submitted"),
+            Ok(rx) => {
+                println!("Task {i} submitted");
+                handles.push((i, rx));
+            }
 
             Err(SubmitError::QueueFull) => {
                 println!("Task {i} rejected: queue full");
@@ -33,8 +38,20 @@ fn main() {
             Err(SubmitError::PoolDisconnected) => {
                 println!("Thread pool disconnected");
             }
+
+            Err(SubmitError::NotStarted) => {
+                println!("Thread pool not started: call spawn_threads()");
+            }
         }
     }
 
     println!("Main thread finished submitting jobs");
+
+    // Wait for each accepted job's result.
+    for (i, rx) in handles {
+        match rx.recv() {
+            Ok(value) => println!("Task {i} result: {value}"),
+            Err(_) => println!("Task {i} result lost"),
+        }
+    }
 }
