@@ -1,9 +1,11 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{
     mpsc::{self, Receiver, SyncSender, TrySendError},
     Arc, Mutex,
 };
 
-use crate::worker::{Job, Worker};
+use crate::job::Job;
+use crate::worker::Worker;
 
 #[derive(Debug)]
 pub enum SubmitError {
@@ -20,6 +22,7 @@ pub struct PoolConfig {
 pub struct ThreadPool {
     config: PoolConfig,
     workers: Vec<Worker>,
+    next_job_id: AtomicU64,
     // None until spawn_threads() creates the queue.
     sender: Option<SyncSender<Job>>,
 }
@@ -33,6 +36,7 @@ impl ThreadPool {
         Self {
             workers: Vec::with_capacity(config.number_of_threads),
             config,
+            next_job_id: AtomicU64::new(0),
             sender: None,
         }
     }
@@ -69,11 +73,15 @@ impl ThreadPool {
 
         // The worker only sees a plain FnOnce(). The result channel
         // is captured inside this closure.
-        let job: Job = Box::new(move || {
-            let result = executor();
-            // The caller may have dropped the receiver. That is fine.
-            let _ = result_tx.send(result);
-        });
+        let id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        let job = Job::new(
+            id,
+            Box::new(move || {
+                let result = executor();
+                // The caller may have dropped the receiver. That is fine.
+                let _ = result_tx.send(result);
+            }),
+        );
 
         let sender = self
             .sender
@@ -95,7 +103,9 @@ impl Drop for ThreadPool {
         // Workers will finish buffered jobs, then recv() returns Err.
         drop(self.sender.take());
 
-        // Wait for all worker threads to finish.
+        // Wait for all worker threads to finish. Receiving a job's result does
+        // not mean its worker is done: the worker still records the job status
+        // and runs its shutdown code. See the note at the top of main.rs.
         for worker in self.workers.drain(..) {
             println!("Shutting down worker {}", worker.id);
 
@@ -103,5 +113,25 @@ impl Drop for ThreadPool {
                 eprintln!("Worker {} panicked", worker.id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panicking_job_does_not_kill_the_pool() {
+        let mut pool = ThreadPool::new(PoolConfig {
+            number_of_threads: 1,
+            queue_cap: 4,
+        });
+        pool.spawn_threads();
+
+        let bad = pool.execute(|| -> i32 { panic!("boom") }).unwrap();
+        let good = pool.execute(|| 7).unwrap();
+
+        assert!(bad.recv().is_err());
+        assert_eq!(good.recv().unwrap(), 7);
     }
 }

@@ -1,8 +1,7 @@
 use std::sync::{mpsc::Receiver, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-// Every submitted job is a one-time executable closure.
-pub type Job = Box<dyn FnOnce() + Send + 'static>;
+use crate::job::Job;
 
 // One Worker represents one actual OS thread.
 pub struct Worker {
@@ -22,12 +21,13 @@ impl Worker {
 
                 match message {
                     Ok(job) => {
-                        println!("Worker {id} received a job");
+                        let job_id = job.id();
+                        println!("Worker {id} received job {job_id}");
 
                         // IMPORTANT: execute outside the Mutex lock.
-                        job();
+                        let (status, total) = job.run();
 
-                        println!("Worker {id} completed a job");
+                        println!("Worker {id} finished job {job_id}: {status:?} after {total:?}");
                     }
 
                     Err(_) => {
