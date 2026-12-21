@@ -82,3 +82,57 @@ impl Job {
         (status, total)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn new_job_starts_as_added() {
+        let job = Job::new(7, Box::new(|| {}));
+        let info = job.info();
+        let info = info.lock().unwrap();
+
+        assert_eq!(job.id(), 7);
+        assert_eq!(info.id, 7);
+        assert_eq!(info.status, JobStatus::Added);
+        assert!(info.finished_at.is_none());
+    }
+
+    #[test]
+    fn run_executes_the_closure_and_marks_success() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_job = Arc::clone(&ran);
+
+        let job = Job::new(
+            1,
+            Box::new(move || ran_in_job.store(true, Ordering::SeqCst)),
+        );
+        let info = job.info();
+
+        let (status, _) = job.run();
+
+        assert!(ran.load(Ordering::SeqCst));
+        assert_eq!(status, JobStatus::Success);
+
+        let info = info.lock().unwrap();
+        assert_eq!(info.status, JobStatus::Success);
+        assert!(info.finished_at.is_some());
+        assert!(info.finished_at.unwrap() >= info.created_at);
+    }
+
+    #[test]
+    fn run_marks_a_panicking_job_as_failed() {
+        let job = Job::new(2, Box::new(|| panic!("boom")));
+        let info = job.info();
+
+        let (status, _) = job.run();
+
+        assert_eq!(status, JobStatus::Failed);
+
+        let info = info.lock().unwrap();
+        assert_eq!(info.status, JobStatus::Failed);
+        assert!(info.finished_at.is_some());
+    }
+}

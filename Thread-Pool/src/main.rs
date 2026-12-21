@@ -14,8 +14,8 @@
 //    Jobs whose Receiver was dropped or never read are covered the same way.
 
 mod job;
-mod worker;
 mod thread_pool; // declare the module (loads thread_pool.rs)
+mod worker;
 use std::thread;
 use std::time::Duration;
 use thread_pool::*; // import everything public from it
