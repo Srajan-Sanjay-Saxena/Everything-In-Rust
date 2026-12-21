@@ -12,6 +12,8 @@ A fixed-size thread pool in Rust using only `std`.
 - `Worker` (own module, `worker.rs`) owns one OS thread that pulls jobs off the shared queue.
 - `Drop` closes the sender, lets workers drain the queue, then joins every thread.
 
+Full explanation of every component and why it was built this way: [DESIGN.md](DESIGN.md).
+
 ## Layout
 
 ```
